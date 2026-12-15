@@ -13,12 +13,10 @@ from streamlit.testing.v1 import AppTest
 APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
 TABLE_COLUMNS = [
     "窗口数 c",
-    "平均等待 (分钟)",
+    "平均等待 [95% CI] (分钟)",
     "最长等待 (分钟)",
-    "利用率",
-    "超时概率",
-    "理论平均等待 (分钟)",
-    "理论超时概率",
+    "利用率 [95% CI]",
+    "超时概率 [95% CI]",
     "状态",
 ]
 
@@ -48,6 +46,8 @@ def test_default_scenario_renders_recommendation() -> None:
     assert app.select_slider(key="target_probability").value == pytest.approx(0.10)
     assert app.number_input(key="arrival_rate").value == pytest.approx(1.2)
     assert app.number_input(key="replications").value == 200
+    assert app.number_input(key="warmup").value == 120
+    assert app.number_input(key="duration").value == 360
 
     table = app.dataframe[0].value
     assert list(table.columns) == TABLE_COLUMNS
@@ -124,7 +124,9 @@ def test_reset_restores_default_parameters() -> None:
 
 def test_invalid_warmup_interval_is_shown_as_error() -> None:
     app = _fresh_app()
-    app.number_input(key="warmup").set_value(240).run()
+    app.number_input(key="duration").set_value(30)
+    app.number_input(key="warmup").set_value(30)
+    app.run()
     assert not app.exception
     assert app.error
     assert "预热时长必须小于仿真时长" in app.error[0].value
@@ -164,13 +166,17 @@ def test_download_payload_has_stable_column_and_target_columns(
         "windows",
         "n_simulated",
         "n_observed",
+        "n_over",
         "avg_wait",
-        "avg_wait_ci95",
+        "avg_wait_ci_lower",
+        "avg_wait_ci_upper",
         "max_wait",
         "utilization",
-        "utilization_ci95",
+        "utilization_ci_lower",
+        "utilization_ci_upper",
         "p_wait_over",
-        "p_wait_over_ci95",
+        "p_wait_over_ci_lower",
+        "p_wait_over_ci_upper",
         "avg_system_time",
         "theory_stable",
         "theory_rho",

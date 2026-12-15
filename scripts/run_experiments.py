@@ -30,14 +30,21 @@ from queue_lab import (  # noqa: E402
     DEFAULT_CURRENT_WINDOWS,
     DEFAULT_TARGET_PROBABILITY,
     DEFAULT_WINDOW_COUNTS,
+    WARMUP_EXPERIMENT_OBSERVATION,
+    WARMUP_EXPERIMENT_REPLICATIONS,
+    WARMUP_EXPERIMENT_VALUES,
+    WARMUP_EXPERIMENT_WINDOWS,
     add_target_columns,
     run_window_study,
     simulate_once,
 )
+from queue_lab.analysis import BOOTSTRAP_SAMPLES, BOOTSTRAP_SEED_TAG  # noqa: E402
+from queue_lab.model import SimulationConfig  # noqa: E402
 
 RESULT_FILES = {
     "summary": "window_comparison.csv",
     "replications": "replication_metrics.csv",
+    "warmup": "warmup_sensitivity.csv",
     "timeline": "timeline_reference_c4.csv",
     "metadata": "experiment_metadata.json",
 }
@@ -67,6 +74,25 @@ def compute_results() -> tuple[dict[str, pd.DataFrame], dict]:
         }
     )
 
+    warmup_frames: list[pd.DataFrame] = []
+    for warmup in WARMUP_EXPERIMENT_VALUES:
+        warmup_config = SimulationConfig(
+            arrival_rate=config.arrival_rate,
+            mean_service_time=config.mean_service_time,
+            duration=warmup + WARMUP_EXPERIMENT_OBSERVATION,
+            warmup=warmup,
+            threshold=config.threshold,
+            replications=WARMUP_EXPERIMENT_REPLICATIONS,
+            base_seed=config.base_seed,
+        )
+        warmup_study = run_window_study(warmup_config, WARMUP_EXPERIMENT_WINDOWS)
+        warmup_frame = warmup_study.summary.copy()
+        warmup_frame.insert(1, "warmup_minutes", warmup)
+        warmup_frame.insert(2, "observation_minutes", WARMUP_EXPERIMENT_OBSERVATION)
+        warmup_frame.insert(3, "replications", WARMUP_EXPERIMENT_REPLICATIONS)
+        warmup_frames.append(warmup_frame)
+    warmup_sensitivity = pd.concat(warmup_frames, ignore_index=True)
+
     metadata = {
         "project": "Window Queue Simulator",
         "generated_by": "scripts/run_experiments.py",
@@ -85,16 +111,49 @@ def compute_results() -> tuple[dict[str, pd.DataFrame], dict]:
         "target_probability": DEFAULT_TARGET_PROBABILITY,
         "recommended_windows": recommended,
         "common_random_numbers": (
-            "For each replication r, one customer stream is sampled and reused "
-            "for every window count. Replication r uses seed base_seed + r."
+            "Within each replication, one customer stream is sampled and reused "
+            "for every window count. Replications are independent; replication r "
+            "uses seed base_seed + r."
         ),
         "metrics": {
             "waiting_time": "service_start - arrival",
             "observed_customers": "customers arriving in [warmup, duration]",
             "utilization": "sum of window busy time / (c * (duration - warmup))",
-            "p_wait_over": "share of observed customers waiting more than threshold",
+            "p_wait_over": (
+                "mean across replications of the per-replication share of observed "
+                "customers waiting more than threshold"
+            ),
             "max_wait": "maximum observed waiting time across all replications",
-            "ci95": "mean +/- 1.96 * sample_std / sqrt(number_of_replications)",
+            "n_over": "sum across replications of observed customers with wait > threshold",
+        },
+        "confidence_intervals": {
+            "method": (
+                "cluster bootstrap over independent replications: resample "
+                "replications with replacement and take percentile 2.5/97.5; "
+                "does not treat customers within a replication as independent"
+            ),
+            "confidence_level": 0.95,
+            "bootstrap_samples": BOOTSTRAP_SAMPLES,
+            "seed_rule": f"SeedSequence([base_seed, {BOOTSTRAP_SEED_TAG}, windows])",
+            "zero_event_rule": (
+                "if the summed n_over is 0, set p lower=0 and upper=Wilson upper "
+                "bound computed from the summed n_observed"
+            ),
+        },
+        "warmup_experiment": {
+            "purpose": (
+                "show the effect of warm-up length for c=3 (and c=4 as a contrast) "
+                "while holding the post-warm-up observation window fixed"
+            ),
+            "warmup_minutes": list(WARMUP_EXPERIMENT_VALUES),
+            "observation_minutes": WARMUP_EXPERIMENT_OBSERVATION,
+            "replications": WARMUP_EXPERIMENT_REPLICATIONS,
+            "windows": list(WARMUP_EXPERIMENT_WINDOWS),
+            "base_seed": config.base_seed,
+            "duration_minutes": [
+                warmup + WARMUP_EXPERIMENT_OBSERVATION
+                for warmup in WARMUP_EXPERIMENT_VALUES
+            ],
         },
         "theory": {
             "erlang_c_formula": "C(c,a) = [a^c / (c!(1-rho))] / [sum_{k=0}^{c-1} a^k/k! + a^c/(c!(1-rho))]",
@@ -117,6 +176,7 @@ def compute_results() -> tuple[dict[str, pd.DataFrame], dict]:
     return {
         RESULT_FILES["summary"]: summary,
         RESULT_FILES["replications"]: study.replications,
+        RESULT_FILES["warmup"]: warmup_sensitivity,
         RESULT_FILES["timeline"]: timeline_frame,
     }, metadata
 
@@ -175,7 +235,8 @@ def _check_results(output_dir: Path, frames: dict[str, pd.DataFrame], metadata: 
     committed = json.loads(metadata_path.read_text(encoding="utf-8"))
     current = json.loads(json.dumps(metadata, ensure_ascii=False))
     for key in ("config", "window_counts", "target_probability", "recommended_windows",
-                "model", "common_random_numbers", "metrics", "theory", "timeline"):
+                "model", "common_random_numbers", "metrics", "confidence_intervals",
+                "warmup_experiment", "theory", "timeline"):
         if committed.get(key) != current.get(key):
             raise AssertionError(f"metadata 字段 {key!r} 与重新计算结果不一致。")
 
@@ -212,6 +273,24 @@ def _print_digest(frames: dict[str, pd.DataFrame], metadata: dict) -> None:
             f"  theory_P={row.theory_p_wait_over if np.isfinite(row.theory_p_wait_over) else float('nan'):.5f}"
             f"  stable={row.theory_stable}"
         )
+
+    warmup = frames[RESULT_FILES["warmup"]]
+    print(
+        "\n预热敏感性（固定观测窗口 %.0f 分钟，%d 次重复）"
+        % (
+            metadata["warmup_experiment"]["observation_minutes"],
+            metadata["warmup_experiment"]["replications"],
+        )
+    )
+    for windows in metadata["warmup_experiment"]["windows"]:
+        subset = warmup[warmup["windows"] == windows].sort_values("warmup_minutes")
+        print(f"  c={windows}:")
+        for row in subset.itertuples(index=False):
+            print(
+                f"    warmup={row.warmup_minutes:g} min  "
+                f"avg_wait={row.avg_wait:.4f}  P={row.p_wait_over:.5f}  "
+                f"theory_P={row.theory_p_wait_over:.5f}"
+            )
     print(f"\n参考排队过程：c={metadata['timeline']['window']}，seed={metadata['timeline']['seed']}")
 
 

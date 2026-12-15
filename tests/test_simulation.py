@@ -45,6 +45,7 @@ def test_simpy_queue_wait_and_utilization_one_window() -> None:
     assert metrics.windows == 1
     assert metrics.n_total == 2
     assert metrics.n_observed == 2
+    assert metrics.n_over == 1
     assert metrics.avg_wait == pytest.approx(0.75)
     assert metrics.max_wait == pytest.approx(1.5)
     assert metrics.p_wait_over == pytest.approx(0.5)
@@ -58,6 +59,7 @@ def test_simpy_queue_wait_and_utilization_one_window() -> None:
 def test_second_window_removes_the_wait() -> None:
     result = simulate_stream(_stream([1.0, 1.5], [2.0, 1.0]), 2, _config())
     metrics = result.metrics
+    assert metrics.n_over == 0
     assert metrics.avg_wait == pytest.approx(0.0)
     assert metrics.max_wait == pytest.approx(0.0)
     assert metrics.p_wait_over == pytest.approx(0.0)
@@ -85,6 +87,7 @@ def test_no_observed_arrivals_does_not_crash() -> None:
     metrics = result.metrics
     assert metrics.n_total == 2
     assert metrics.n_observed == 0
+    assert metrics.n_over == 0
     assert math.isnan(metrics.avg_wait)
     assert math.isnan(metrics.max_wait)
     assert math.isnan(metrics.p_wait_over)

@@ -1,4 +1,11 @@
-"""Replication aggregation, theory comparison and staffing recommendation."""
+"""Replication aggregation, confidence intervals and staffing recommendations.
+
+Confidence intervals are obtained by bootstrapping independent replications
+(a cluster bootstrap), not by treating individual customers as independent
+observations.  For a timeout probability with zero observed events, a
+percentile bootstrap collapses to ``[0, 0]``; in that case the upper bound is a
+Wilson upper limit computed from the total number of observed customers.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +21,8 @@ from .simulation import generate_customer_stream, simulate_stream
 from .theory import mmc_theory
 
 Z_95 = 1.96
+BOOTSTRAP_SAMPLES = 2000
+BOOTSTRAP_SEED_TAG = 2027
 
 
 @dataclass(frozen=True)
@@ -26,17 +35,50 @@ class WindowStudy:
     windows: tuple[int, ...]
 
 
-def _normal_ci(values: Iterable[float]) -> tuple[float, float]:
-    """Return mean and approximate 95% CI from per-replication values."""
+def _wilson_upper_zero(sample_size: int, z: float = Z_95) -> float:
+    """Upper endpoint of the Wilson 95% interval when zero events were seen."""
 
-    clean = np.asarray([value for value in values if np.isfinite(value)], dtype=float)
-    if clean.size == 0:
-        return math.nan, math.nan
-    mean = float(clean.mean())
-    if clean.size == 1:
-        return mean, math.nan
-    standard_error = float(clean.std(ddof=1) / math.sqrt(clean.size))
-    return mean, Z_95 * standard_error
+    if sample_size <= 0:
+        return math.nan
+    return z * z / (sample_size + z * z)
+
+
+def _bootstrap_cis(
+    group: pd.DataFrame,
+    windows: int,
+    config: SimulationConfig,
+) -> dict[str, tuple[float, float, float]]:
+    """Cluster bootstrap CI for mean wait, utilization and timeout probability.
+
+    Replications are resampled with replacement.  Customers inside a
+    replication are correlated through the shared queue, so they must not be
+    treated as independent binomial trials.  Each entry is
+    ``(point_estimate, lower_95, upper_95)``.
+    """
+
+    columns = ("avg_wait", "utilization", "p_wait_over")
+    values = group[list(columns)].to_numpy(dtype=float)
+    finite_rows = np.isfinite(values).all(axis=1)
+    clean = values[finite_rows]
+
+    if clean.shape[0] < 2:
+        result: dict[str, tuple[float, float, float]] = {}
+        for index, name in enumerate(columns):
+            mean = float(clean[:, index].mean()) if clean.shape[0] else math.nan
+            result[name] = (mean, math.nan, math.nan)
+        return result
+
+    rng = np.random.default_rng(
+        np.random.SeedSequence([int(config.base_seed), BOOTSTRAP_SEED_TAG, int(windows)])
+    )
+    indices = rng.integers(0, clean.shape[0], size=(BOOTSTRAP_SAMPLES, clean.shape[0]))
+    result = {}
+    for index, name in enumerate(columns):
+        column = clean[:, index]
+        boot_means = column[indices].mean(axis=1)
+        lower, upper = np.quantile(boot_means, [0.025, 0.975])
+        result[name] = (float(column.mean()), float(lower), float(upper))
+    return result
 
 
 def _validate_window_counts(window_counts: Iterable[int]) -> tuple[int, ...]:
@@ -57,7 +99,7 @@ def run_window_study(
     For each replication, one customer stream is sampled and reused for every
     window count.  The comparison is therefore paired, reducing the noise in
     differences between neighboring staffing options.  Replication ``r`` uses
-    seed ``base_seed + r``.
+    seed ``base_seed + r``.  Replications themselves are independent.
     """
 
     if not isinstance(config, SimulationConfig):
@@ -77,6 +119,7 @@ def run_window_study(
                     "windows": windows,
                     "n_total": metrics.n_total,
                     "n_observed": metrics.n_observed,
+                    "n_over": metrics.n_over,
                     "avg_wait": metrics.avg_wait,
                     "max_wait": metrics.max_wait,
                     "utilization": metrics.utilization,
@@ -91,11 +134,19 @@ def run_window_study(
     summary_rows: list[dict[str, float | int | bool]] = []
     for windows in counts:
         group = replications[replications["windows"] == windows]
-        avg_wait, avg_wait_ci = _normal_ci(group["avg_wait"])
-        utilization, utilization_ci = _normal_ci(group["utilization"])
-        p_wait_over, p_wait_over_ci = _normal_ci(group["p_wait_over"])
-        if math.isfinite(p_wait_over_ci):
-            p_wait_over_ci = max(0.0, min(1.0, p_wait_over_ci))
+        ci = _bootstrap_cis(group, windows, config)
+        avg_wait, avg_wait_low, avg_wait_high = ci["avg_wait"]
+        utilization, utilization_low, utilization_high = ci["utilization"]
+        p_wait_over, p_wait_over_low, p_wait_over_high = ci["p_wait_over"]
+
+        n_observed = int(group["n_observed"].sum())
+        n_over = int(group["n_over"].sum())
+        if n_over == 0 and n_observed > 0:
+            # A percentile bootstrap is degenerate at zero events.  Report a
+            # one-sided-safe Wilson upper limit instead of a fake [0, 0] CI.
+            p_wait_over_low = 0.0
+            p_wait_over_high = _wilson_upper_zero(n_observed)
+
         theory = mmc_theory(
             config.arrival_rate,
             config.mean_service_time,
@@ -110,15 +161,21 @@ def run_window_study(
             {
                 "windows": windows,
                 "n_simulated": int(group["n_total"].sum()),
-                "n_observed": int(group["n_observed"].sum()),
+                "n_observed": n_observed,
+                "n_over": n_over,
                 "avg_wait": avg_wait,
-                "avg_wait_ci95": avg_wait_ci,
+                "avg_wait_ci_lower": avg_wait_low,
+                "avg_wait_ci_upper": avg_wait_high,
                 "max_wait": max_wait,
                 "utilization": utilization,
-                "utilization_ci95": utilization_ci,
+                "utilization_ci_lower": utilization_low,
+                "utilization_ci_upper": utilization_high,
                 "p_wait_over": p_wait_over,
-                "p_wait_over_ci95": p_wait_over_ci,
-                "avg_system_time": _normal_ci(group["avg_system_time"])[0],
+                "p_wait_over_ci_lower": p_wait_over_low,
+                "p_wait_over_ci_upper": p_wait_over_high,
+                "avg_system_time": float(
+                    group["avg_system_time"].dropna().mean()
+                ),
                 "theory_stable": theory.stable,
                 "theory_rho": theory.rho,
                 "theory_avg_wait": theory.mean_wait if theory.stable else math.nan,

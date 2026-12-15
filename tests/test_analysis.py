@@ -51,6 +51,7 @@ def test_window_study_shapes_columns_and_common_random_numbers() -> None:
         assert group["n_total"].nunique() == 1
         assert group["n_observed"].nunique() == 1
     assert (study.replications["seed"] >= config.base_seed).all()
+    assert "n_over" in study.replications.columns
     assert study.summary["theory_stable"].tolist() == [True, True, True]
     assert study.summary["theory_avg_wait"].notna().all()
     assert study.summary["theory_p_wait_over"].notna().all()
@@ -68,7 +69,18 @@ def test_summary_values_come_from_replication_metrics() -> None:
         assert row["max_wait"] == pytest.approx(group["max_wait"].max())
         assert row["n_observed"] == int(group["n_observed"].sum())
         assert row["n_simulated"] == int(group["n_total"].sum())
-        assert row["avg_wait_ci95"] > 0.0
+        assert row["n_over"] == int(group["n_over"].sum())
+        for lower_col, upper_col, probability_scale in (
+            ("avg_wait_ci_lower", "avg_wait_ci_upper", False),
+            ("utilization_ci_lower", "utilization_ci_upper", True),
+            ("p_wait_over_ci_lower", "p_wait_over_ci_upper", True),
+        ):
+            lower = float(row[lower_col])
+            upper = float(row[upper_col])
+            assert math.isfinite(lower) and math.isfinite(upper)
+            assert 0.0 <= lower <= upper
+            if probability_scale:
+                assert upper <= 1.0
         assert row["theory_avg_wait"] == pytest.approx(
             mmc_theory(1.2, 2.0, windows, 5.0).mean_wait
         )
@@ -92,6 +104,45 @@ def test_simulation_roughly_matches_erlang_c() -> None:
     assert row["avg_wait"] == pytest.approx(theory.mean_wait, abs=0.10)
     assert row["utilization"] == pytest.approx(0.6, abs=0.02)
     assert row["p_wait_over"] == pytest.approx(theory.p_wait_over, abs=0.01)
+
+
+def test_bootstrap_cis_are_reproducible() -> None:
+    config = _small_config()
+    first = run_window_study(config, (3, 4)).summary
+    second = run_window_study(config, (3, 4)).summary
+    for column in (
+        "avg_wait_ci_lower",
+        "avg_wait_ci_upper",
+        "utilization_ci_lower",
+        "utilization_ci_upper",
+        "p_wait_over_ci_lower",
+        "p_wait_over_ci_upper",
+    ):
+        assert first[column].tolist() == pytest.approx(second[column].tolist())
+
+
+def test_zero_event_probability_uses_wilson_upper_bound() -> None:
+    # Very short service times at c=5 make waiting more than 5 minutes
+    # impossible in the sampled trajectories, while the binomial upper bound
+    # must remain positive.
+    config = SimulationConfig(
+        arrival_rate=1.2,
+        mean_service_time=0.1,
+        duration=60.0,
+        warmup=10.0,
+        threshold=5.0,
+        replications=10,
+        base_seed=42,
+    )
+    row = run_window_study(config, (5,)).summary.iloc[0]
+    n_observed = int(row["n_observed"])
+    assert int(row["n_over"]) == 0
+    assert row["p_wait_over"] == 0.0
+    assert row["p_wait_over_ci_lower"] == 0.0
+    assert row["p_wait_over_ci_upper"] == pytest.approx(
+        1.96**2 / (n_observed + 1.96**2)
+    )
+    assert row["p_wait_over_ci_upper"] > 0.0
 
 
 def test_unstable_windows_are_flagged_and_have_no_theory_values() -> None:

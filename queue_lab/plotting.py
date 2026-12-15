@@ -163,8 +163,11 @@ def timeout_probability_figure(
     ordered = summary.sort_values("windows")
     figure = go.Figure()
 
-    ci_values = ordered["p_wait_over_ci95"].to_numpy(dtype=float)
-    ci_values = np.where(np.isfinite(ci_values), ci_values, 0.0)
+    point = ordered["p_wait_over"].to_numpy(dtype=float)
+    lower = ordered["p_wait_over_ci_lower"].to_numpy(dtype=float)
+    upper = ordered["p_wait_over_ci_upper"].to_numpy(dtype=float)
+    error_plus = np.where(np.isfinite(upper) & (upper >= point), upper - point, 0.0)
+    error_minus = np.where(np.isfinite(lower) & (lower <= point), point - lower, 0.0)
     figure.add_trace(
         go.Bar(
             x=ordered["windows"],
@@ -174,7 +177,9 @@ def timeout_probability_figure(
             marker=dict(color=SIM_SOFT, line=dict(color=SIM_COLOR, width=1.1)),
             error_y=dict(
                 type="data",
-                array=ci_values,
+                symmetric=False,
+                array=error_plus,
+                arrayminus=error_minus,
                 visible=True,
                 color="#3D5257",
                 thickness=1.2,

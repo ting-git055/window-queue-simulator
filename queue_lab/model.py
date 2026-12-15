@@ -122,6 +122,7 @@ class RunMetrics:
     windows: int
     n_total: int
     n_observed: int
+    n_over: int
     avg_wait: float
     max_wait: float
     utilization: float

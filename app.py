@@ -90,16 +90,28 @@ def _fmt_percent(value: float) -> str:
     return f"{percent:.1f}%"
 
 
-def _fmt_ci_minutes(value: float) -> str:
+def _fmt_probability_short(value: float) -> str:
+    """Probability for display without implying precision for rare events."""
+
     if value is None or not math.isfinite(value):
-        return "重复次数不足，无 95% CI"
-    return f"95% CI ±{_fmt_minutes(value)} 分钟"
+        return "—"
+    if value == 0:
+        return "0.00%"
+    if value < 0.001:
+        return f"约 {value * 100.0:.2f}%"
+    return _fmt_percent(value)
 
 
-def _fmt_ci_percent(value: float) -> str:
-    if value is None or not math.isfinite(value):
-        return "重复次数不足，无 95% CI"
-    return f"95% CI ±{_fmt_percent(value)}"
+def _fmt_ci_minutes(lower: float, upper: float) -> str:
+    if not (math.isfinite(lower) and math.isfinite(upper)):
+        return "95% CI 不可用（重复次数不足）"
+    return f"95% CI [{_fmt_minutes(lower)}, {_fmt_minutes(upper)}] 分钟"
+
+
+def _fmt_ci_percent(lower: float, upper: float) -> str:
+    if not (math.isfinite(lower) and math.isfinite(upper)):
+        return "95% CI 不可用（重复次数不足）"
+    return f"95% CI [{_fmt_percent(lower)}, {_fmt_percent(upper)}]"
 
 
 def _csv_bytes(frame: pd.DataFrame) -> bytes:
@@ -392,19 +404,36 @@ def _render_current_metrics(
     stable = bool(current["theory_stable"])
     p_wait_over = float(current["p_wait_over"])
     n_observed = int(current["n_observed"])
+    n_over = int(current["n_over"])
 
     if not math.isfinite(p_wait_over):
-        timeout_sub = "没有观测到顾客到达"
+        timeout_status = "没有观测到顾客到达"
         timeout_dot = "#94A3B8"
+        timeout_ci_text = ""
     elif not stable:
-        timeout_sub = f"系统不稳定 · 目标 ≤ {target_probability:.0%}"
+        timeout_status = "系统不稳定"
         timeout_dot = TARGET_COLOR
+        timeout_ci_text = _fmt_ci_percent(
+            float(current["p_wait_over_ci_lower"]),
+            float(current["p_wait_over_ci_upper"]),
+        )
     elif p_wait_over <= target_probability:
-        timeout_sub = f"达标 · 目标 ≤ {target_probability:.0%}"
+        timeout_status = "达标"
         timeout_dot = SIM_COLOR
+        timeout_ci_text = _fmt_ci_percent(
+            float(current["p_wait_over_ci_lower"]),
+            float(current["p_wait_over_ci_upper"]),
+        )
     else:
-        timeout_sub = f"未达标 · 目标 ≤ {target_probability:.0%}"
+        timeout_status = "未达标"
         timeout_dot = TARGET_COLOR
+        timeout_ci_text = _fmt_ci_percent(
+            float(current["p_wait_over_ci_lower"]),
+            float(current["p_wait_over_ci_upper"]),
+        )
+
+    if n_over == 0 and math.isfinite(p_wait_over):
+        timeout_ci_text = f"0 次超时；95% 上界 {_fmt_percent(float(current['p_wait_over_ci_upper']))}"
 
     avg_wait = float(current["avg_wait"])
     max_wait = float(current["max_wait"])
@@ -414,7 +443,10 @@ def _render_current_metrics(
         _stat_card(
             "平均等待",
             _fmt_minutes(avg_wait),
-            _fmt_ci_minutes(float(current["avg_wait_ci95"])),
+            _fmt_ci_minutes(
+                float(current["avg_wait_ci_lower"]),
+                float(current["avg_wait_ci_upper"]),
+            ),
             unit="分钟" if math.isfinite(avg_wait) else None,
             dot_color=SIM_COLOR,
         ),
@@ -428,13 +460,16 @@ def _render_current_metrics(
         _stat_card(
             "窗口利用率",
             _fmt_percent(utilization),
-            _fmt_ci_percent(float(current["utilization_ci95"])),
+            _fmt_ci_percent(
+                float(current["utilization_ci_lower"]),
+                float(current["utilization_ci_upper"]),
+            ),
             dot_color=THEORY_COLOR,
         ),
         _stat_card(
             "超时概率",
-            _fmt_percent(p_wait_over),
-            f"等待 > {config.threshold:g} 分钟 · {timeout_sub}",
+            _fmt_probability_short(p_wait_over),
+            f"等待 > {config.threshold:g} 分钟 · {timeout_status} · {timeout_ci_text}",
             dot_color=timeout_dot,
         ),
         _stat_card(
@@ -470,16 +505,19 @@ def _recommendation_html(
     if recommended is None:
         return f"""
         <div class="recommend-card recommend-warn">
-          <div class="recommend-kicker">配置建议 · 目标 P(等待 &gt; {config.threshold:g} 分钟) ≤ {target_probability:.0%}</div>
+          <div class="recommend-kicker">本场景配置建议 · 目标 P(等待 &gt; {config.threshold:g} 分钟) ≤ {target_probability:.0%}</div>
           <div class="recommend-title">当前比较范围内没有达标配置</div>
           <p class="recommend-text">
-            在 1–8 个窗口中，没有配置同时满足系统稳定（ρ &lt; 1）和超时概率不超过
-            {target_probability:.0%} 的要求。可以提高比较的窗口上限、降低到达率或服务时间，
+            在本组 M/M/c 假设与当前仿真参数下，1–8 个窗口中没有配置同时满足系统稳定（ρ &lt; 1）
+            和超时概率不超过 {target_probability:.0%} 的要求。可以提高比较的窗口上限、降低到达率或服务时间，
             也可以适当放宽目标概率。
           </p>
           <div class="recommend-tags">
             <span>当前选择：c = {current_windows}</span>
             <span>建议：优先减少排队瓶颈</span>
+          </div>
+          <div class="recommend-foot">
+            仅在本组 M/M/c 假设、目标概率和仿真参数下成立，不是对真实场所的服务承诺。
           </div>
         </div>
         """
@@ -503,14 +541,14 @@ def _recommendation_html(
             )
         elif float(prev["p_wait_over"]) > target_probability:
             tags.append(
-                f"少开 1 个窗口（c = {int(prev['windows'])}）时超时概率约 {_fmt_percent(float(prev['p_wait_over']))}，未达标"
+                f"少开 1 个窗口（c = {int(prev['windows'])}）时超时概率约 {_fmt_probability_short(float(prev['p_wait_over']))}，未达标"
             )
 
     following = marked[marked["windows"] == recommended + 1]
     if not following.empty:
         nxt = following.iloc[0]
         tags.append(
-            f"多开 1 个窗口（c = {int(nxt['windows'])}）会把超时概率降到 {_fmt_percent(float(nxt['p_wait_over']))}，"
+            f"多开 1 个窗口（c = {int(nxt['windows'])}）会把超时概率降到 {_fmt_probability_short(float(nxt['p_wait_over']))}，"
             f"但利用率从 {_fmt_percent(float(rec['utilization']))} 降到 {_fmt_percent(float(nxt['utilization']))}"
         )
 
@@ -525,17 +563,20 @@ def _recommendation_html(
     tag_html = "".join(f"<span>{html.escape(tag)}</span>" for tag in tags)
     return f"""
     <div class="recommend-card">
-      <div class="recommend-kicker">配置建议 · 目标 P(等待 &gt; {config.threshold:g} 分钟) ≤ {target_probability:.0%}</div>
+      <div class="recommend-kicker">本场景配置建议 · 目标 P(等待 &gt; {config.threshold:g} 分钟) ≤ {target_probability:.0%}</div>
       <div class="recommend-title">建议至少开放 {recommended} 个窗口</div>
       <p class="recommend-text">
-        在系统稳定（ρ &lt; 1）且等待超时概率不超过目标的条件下，1–8 个窗口中最小达标配置是
-        <strong>c = {recommended}</strong>。本次仿真点估计：超时概率约
-        {_fmt_percent(float(rec['p_wait_over']))}，平均等待约
+        在本组 M/M/c 假设与当前仿真参数下，满足“系统稳定（ρ &lt; 1）且超时概率不超过目标”的
+        1–8 个窗口中最小配置是 <strong>c = {recommended}</strong>。本次仿真点估计：超时概率约
+        {_fmt_probability_short(float(rec['p_wait_over']))}，平均等待约
         {_fmt_minutes(float(rec['avg_wait']))} 分钟，窗口利用率约
         {_fmt_percent(float(rec['utilization']))}。
       </p>
       <div class="recommend-tags">{tag_html}</div>
-      <div class="recommend-foot">依据本次模拟的重复均值和点估计；置信区间与逐次数据见 CSV。</div>
+      <div class="recommend-foot">
+        仅在本组 M/M/c 假设、目标概率和仿真参数下成立，不是对真实场所的服务承诺。
+        依据仿真点估计；95% CI 与逐次数据见 CSV。
+      </div>
     </div>
     """
 
@@ -563,15 +604,38 @@ def _comparison_table(
         else:
             status = state
 
+        avg_wait_cell = (
+            f"{_fmt_minutes(float(row['avg_wait']))} "
+            f"[{_fmt_minutes(float(row['avg_wait_ci_lower']))}, "
+            f"{_fmt_minutes(float(row['avg_wait_ci_upper']))}]"
+        )
+        utilization_cell = (
+            f"{_fmt_percent(float(row['utilization']))} "
+            f"[{_fmt_percent(float(row['utilization_ci_lower']))}, "
+            f"{_fmt_percent(float(row['utilization_ci_upper']))}]"
+        )
+        n_over = int(row["n_over"])
+        if n_over == 0:
+            upper = float(row["p_wait_over_ci_upper"])
+            probability_cell = (
+                f"0 次超时；95% 上界 {_fmt_percent(upper)}"
+                if math.isfinite(upper)
+                else "0 次超时"
+            )
+        else:
+            probability_cell = (
+                f"{_fmt_probability_short(float(row['p_wait_over']))} "
+                f"[{_fmt_percent(float(row['p_wait_over_ci_lower']))}, "
+                f"{_fmt_percent(float(row['p_wait_over_ci_upper']))}]"
+            )
+
         rows.append(
             {
                 "窗口数 c": int(row["windows"]),
-                "平均等待 (分钟)": _fmt_minutes(float(row["avg_wait"])),
+                "平均等待 [95% CI] (分钟)": avg_wait_cell,
                 "最长等待 (分钟)": _fmt_minutes(float(row["max_wait"])),
-                "利用率": _fmt_percent(float(row["utilization"])),
-                "超时概率": _fmt_percent(float(row["p_wait_over"])),
-                "理论平均等待 (分钟)": _fmt_minutes(float(row["theory_avg_wait"])),
-                "理论超时概率": _fmt_percent(float(row["theory_p_wait_over"])),
+                "利用率 [95% CI]": utilization_cell,
+                "超时概率 [95% CI]": probability_cell,
                 "状态": status,
             }
         )
@@ -588,8 +652,9 @@ def _render_comparison(
     _section_header(
         "01",
         "窗口数对比与配置建议",
-        f"在 P(等待 > {config.threshold:g} 分钟) ≤ {target_probability:.0%} 且 ρ < 1 的条件下，"
-        f"比较 1–8 个窗口；每次重复使用同一批顾客流，共 {config.replications} 次独立重复（seed = {config.base_seed}）。",
+        f"在 P(等待 > {config.threshold:g} 分钟) ≤ {target_probability:.0%} 且 ρ < 1 的条件下比较 1–8 个窗口。"
+        f"共 {config.replications} 次独立重复：同一次重复内各窗口数共享同一批顾客流（公共随机数），"
+        f"重复之间使用独立随机种子。仿真 {config.duration:g} 分钟，预热 {config.warmup:g} 分钟，seed = {config.base_seed}。",
     )
 
     st.markdown(
@@ -620,15 +685,16 @@ def _render_comparison(
         "平均等待图中的浅灰竖带表示该窗口数下 ρ ≥ 1、理论稳态不存在；阴影中的点只有仿真值，没有理论对照。"
     )
 
-    st.markdown("##### 各窗口配置的仿真与理论结果")
+    st.markdown("##### 各窗口配置的仿真结果与 95% 置信区间")
     st.dataframe(
         _comparison_table(marked, current_windows),
         hide_index=True,
         width="stretch",
     )
     st.caption(
-        "表内等待/利用率为重复均值，最长等待为所有重复中的最大值；“理论”列由 Erlang C 稳态公式计算，"
-        "仅在 ρ < 1 时存在。理论值与有限时域仿真之间存在抽样误差。"
+        "表内为独立重复的均值，方括号内为 95% CI；CI 由重复层面的 cluster bootstrap 得到，"
+        "超时事件为 0 的配置改用 Wilson 上界。最长等待为所有重复中的最大值。"
+        "Erlang C 理论稳态值见图中曲线和 CSV 文件。"
     )
     st.download_button(
         "下载窗口对比 CSV",
@@ -673,7 +739,7 @@ def _render_timeline(config: SimulationConfig, current_windows: int) -> None:
     )
 
 
-def _render_model_section() -> None:
+def _render_model_section(config: SimulationConfig) -> None:
     _section_header(
         "03",
         "模型、公式与使用边界",
@@ -686,6 +752,20 @@ def _render_model_section() -> None:
           每个窗口的服务时间服从指数分布；c 个窗口同质、并联，共用一个先到先服务的队列；
           队列容量无限，顾客不会因为队伍长而离开，也没有优先级。
           其中“平均服务时间”就是每个窗口服务率的倒数：μ = 1 / 平均服务时间。
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f"""
+        <div class="note-box">
+          <strong>有限时域 vs 稳态：</strong>页面数字是在“空系统开局、预热 {config.warmup:g} 分钟后统计
+          {config.duration - config.warmup:g} 分钟”的有限时域估计，不是无限期稳态值；Erlang C 只作为稳态参照。
+          预热不足可能让高负载配置的等待概率偏低。默认场景的 2000 次重复预热敏感性实验显示，
+          c=3 的 P(W&gt;5) 点估计随预热从 30 分钟增至 240 分钟由约 13.9% 升至约 14.3%（理论 14.4%），
+          但各预热水平的 95% CI 相互重叠；原 200 次运行的差距不能全部归因于预热。详见
+          <code>docs/experiment_report.md</code>。默认 120 分钟预热是对这一问题的处理，
+          但 200 次重复的点估计仍有抽样误差，页面中的 95% CI 同时反映了这部分不确定性。
         </div>
         """,
         unsafe_allow_html=True,
@@ -703,7 +783,8 @@ def _render_model_section() -> None:
                 <li>窗口利用率 = 各窗口忙碌时间之和 ÷（c × 观测时长）。</li>
                 <li>超时概率 = 等待时间大于阈值的观测顾客数 ÷ 观测顾客总数。</li>
                 <li>最长等待取本批所有重复中观测到的最大值，重复次数越多，这个最大值通常越大。</li>
-                <li>同一批顾客流在各窗口数之间共用；重复 r 使用种子 随机种子 + r。</li>
+                <li>同一次重复内部，各窗口数共享同一批顾客流；重复之间独立，第 r 次使用种子“随机种子 + r”。</li>
+                <li>默认预热 120 分钟；高负载配置的松弛较慢，预热不足可能低估等待。</li>
               </ul>
             </div>
             """,
@@ -716,8 +797,9 @@ def _render_model_section() -> None:
               <h3>配置建议与置信区间</h3>
               <ul>
                 <li>建议窗口数是满足“系统稳定（ρ &lt; 1）且仿真超时概率 ≤ 目标”的最小 c。</li>
+                <li>建议只在本组 M/M/c 假设、目标概率和仿真参数下成立，不是对真实场所的服务承诺。</li>
                 <li>建议依据的是仿真点估计；目标是概率上限，不是“每个顾客都必须在阈值内完成”。</li>
-                <li>关键指标给出重复均值的 95% 置信区间（正态近似），便于判断模拟噪声。</li>
+                <li>95% CI 来自对重复的 cluster bootstrap（2000 次重采样）；超时事件为 0 时改用 Wilson 上界，避免给出退化的 [0, 0] 区间。</li>
                 <li>本工具没有把人力成本、工资、场地等折算成金额，利用率只是比较成本的一个直观代理指标。</li>
               </ul>
             </div>
@@ -754,6 +836,7 @@ def _render_model_section() -> None:
         <div class="footer-note">
           口径：W = 开始服务 − 到达；P(W &gt; t) = 观测顾客中等待超过阈值的比例；利用率 = 总忙碌窗口时间 / (c × 观测时长)。
           仿真由 SimPy 驱动，随机样本由 NumPy 生成；同一随机种子可复现同一组结果。
+          95% CI 来自重复层面的 cluster bootstrap；超时事件为 0 时给 Wilson 上界。
         </div>
         """,
         unsafe_allow_html=True,
@@ -842,7 +925,7 @@ def main() -> None:
     _render_current_metrics(current_row, config, target_probability)
     _render_comparison(marked, recommended, current_windows, config, target_probability)
     _render_timeline(config, current_windows)
-    _render_model_section()
+    _render_model_section(config)
 
 
 if __name__ == "__main__":

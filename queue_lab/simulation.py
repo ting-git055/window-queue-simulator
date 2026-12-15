@@ -164,11 +164,13 @@ def simulate_stream(
     n_observed = int(observed_waits.size)
 
     if n_observed:
+        n_over = int(np.sum(observed_waits > config.threshold))
         avg_wait = float(observed_waits.mean())
         max_wait = float(observed_waits.max())
-        p_wait_over = float(np.mean(observed_waits > config.threshold))
+        p_wait_over = float(n_over / n_observed)
         avg_system_time = float(np.mean(service_ends[observed] - recorded_arrivals[observed]))
     else:
+        n_over = 0
         avg_wait = math.nan
         max_wait = math.nan
         p_wait_over = math.nan
@@ -189,6 +191,7 @@ def simulate_stream(
         windows=windows,
         n_total=int(arrivals.size),
         n_observed=n_observed,
+        n_over=n_over,
         avg_wait=avg_wait,
         max_wait=max_wait,
         utilization=utilization,

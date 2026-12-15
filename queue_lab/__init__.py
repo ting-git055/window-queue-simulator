@@ -19,6 +19,10 @@ from .scenarios import (
     DEFAULT_WINDOW_COUNTS,
     MAX_EXPECTED_ARRIVALS,
     TARGET_PROBABILITY_OPTIONS,
+    WARMUP_EXPERIMENT_OBSERVATION,
+    WARMUP_EXPERIMENT_REPLICATIONS,
+    WARMUP_EXPERIMENT_VALUES,
+    WARMUP_EXPERIMENT_WINDOWS,
 )
 from .simulation import (
     CustomerStream,
@@ -28,7 +32,7 @@ from .simulation import (
 )
 from .theory import MMCTheory, erlang_c, mmc_theory
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = [
     "CustomerStream",
@@ -43,6 +47,10 @@ __all__ = [
     "SimulationResult",
     "TARGET_PROBABILITY_OPTIONS",
     "Timeline",
+    "WARMUP_EXPERIMENT_OBSERVATION",
+    "WARMUP_EXPERIMENT_REPLICATIONS",
+    "WARMUP_EXPERIMENT_VALUES",
+    "WARMUP_EXPERIMENT_WINDOWS",
     "WindowStudy",
     "__version__",
     "add_target_columns",
