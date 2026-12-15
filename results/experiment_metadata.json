@@ -1,0 +1,53 @@
+{
+  "project": "Window Queue Simulator",
+  "generated_by": "scripts/run_experiments.py",
+  "model": "M/M/c with one FIFO queue, c identical exponential windows, no abandonment",
+  "config": {
+    "arrival_rate_per_minute": 1.2,
+    "mean_service_time_minutes": 2.0,
+    "duration_minutes": 240.0,
+    "warmup_minutes": 30.0,
+    "threshold_minutes": 5.0,
+    "replications": 200,
+    "base_seed": 2026
+  },
+  "window_counts": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "current_window_reference": 4,
+  "target_probability": 0.1,
+  "recommended_windows": 4,
+  "common_random_numbers": "For each replication r, one customer stream is sampled and reused for every window count. Replication r uses seed base_seed + r.",
+  "metrics": {
+    "waiting_time": "service_start - arrival",
+    "observed_customers": "customers arriving in [warmup, duration]",
+    "utilization": "sum of window busy time / (c * (duration - warmup))",
+    "p_wait_over": "share of observed customers waiting more than threshold",
+    "max_wait": "maximum observed waiting time across all replications",
+    "ci95": "mean +/- 1.96 * sample_std / sqrt(number_of_replications)"
+  },
+  "theory": {
+    "erlang_c_formula": "C(c,a) = [a^c / (c!(1-rho))] / [sum_{k=0}^{c-1} a^k/k! + a^c/(c!(1-rho))]",
+    "mean_wait": "Wq = C(c,a) / (c*mu - lambda)",
+    "tail": "P(Wq > t) = C(c,a) * exp(-(c*mu - lambda) * t)",
+    "stability": "rho = lambda / (c*mu) < 1"
+  },
+  "timeline": {
+    "window": 4,
+    "seed": 2026,
+    "sampling_interval_minutes": 1.0
+  },
+  "runtime": {
+    "numpy": "2.4.6",
+    "pandas": "2.3.3",
+    "simpy": "4.1.2"
+  },
+  "python_requires": ">=3.11"
+}
