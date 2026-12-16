@@ -12,7 +12,7 @@ GitHub 仓库：<https://github.com/ting-git055/window-queue-simulator>
 
 ## 简历项目条目（推荐，4 条）
 
-**窗口排队模拟器** ｜ Python、SimPy、NumPy、pandas、Plotly、Streamlit ｜ 个人项目
+**窗口排队模拟器** ｜ Python、SimPy、NumPy、pandas、FastAPI、Plotly、Streamlit ｜ 个人项目
 
 - 从零搭建 M/M/c 离散事件仿真：用 NumPy 采样泊松到达与指数服务时间，用 SimPy `Resource` 模拟
   “到达—排队—接受服务—离开”；支持自定义到达率、平均服务时间、当前窗口数、仿真时长、预热时长、
@@ -28,8 +28,10 @@ GitHub 仓库：<https://github.com/ting-git055/window-queue-simulator>
   （95% CI `[0.28%, 0.68%]`，理论 `0.53%`）、利用率 `60.1%`；`c=3` 时 `P(W>5)=12.8%`
   （95% CI `[11.1%, 14.5%]`，理论 `14.4%`），不达 10% 目标，因此推荐**在这组条件下至少开 4 个窗口**。
   目标放宽到 `15%` 时推荐 3 个，收紧到 `5%` 时仍推荐 4 个。
-- 用 **61 项 pytest / Streamlit AppTest** 覆盖 Erlang C 闭式解、SimPy 队列与预热机制、公共随机数、
-  cluster bootstrap CI 的可复现性、0 事件 Wilson 上界、汇总与阈值推荐、界面交互和 CSV 列结构；
+- 为仿真核心补充 **FastAPI** 服务（`/health`、`/simulate`，Pydantic 校验并复用 `queue_lab`）；
+  Streamlit 默认本地计算、设置 `QUEUE_API_URL` 后通过 HTTP 调用后端。用 **84 项 pytest / FastAPI TestClient /
+  Streamlit AppTest** 覆盖 Erlang C 闭式解、SimPy 队列与预热机制、公共随机数、cluster bootstrap CI 的可复现性、
+  0 事件 Wilson 上界、汇总与阈值推荐、接口契约与参数校验、界面交互和 CSV 列结构；
   配套固定版本依赖、`--check` 复现脚本（含 2000 次重复的预热敏感性实验）、GitHub Actions 工作流、
   真实运行截图和 10 秒演示 GIF。
 
@@ -38,7 +40,7 @@ GitHub 仓库：<https://github.com/ting-git055/window-queue-simulator>
 - 用 SimPy 实现 M/M/c 离散事件仿真，NumPy 生成顾客流，支持自定义到达率、服务时间、窗口数和仿真时长。
 - 用 Streamlit + Plotly 展示平均等待、最长等待、窗口利用率、超时概率和置信区间，比较 1–8 个窗口，
   并给出本组假设与参数下的达标建议。
-- 默认场景、目标 10% 时，`c=4` 的仿真超时概率约 0.46%，与 Erlang C 理论 0.53% 接近；61 项测试通过。
+- 默认场景、目标 10% 时，`c=4` 的仿真超时概率约 0.46%，与 Erlang C 理论 0.53% 接近；84 项测试通过。
 
 ## 术语与口径
 
@@ -51,7 +53,7 @@ GitHub 仓库：<https://github.com/ting-git055/window-queue-simulator>
 - **推荐窗口数**：在本组 M/M/c 假设、目标概率和仿真参数下，满足“`rho < 1` 且仿真
   `P(W > threshold) <= target`”的最小 `c`。它是基于点估计的最小达标配置，不是成本最小化的“最优解”。
 
-## 面试时可以讲清楚的七个点
+## 面试时可以讲清楚的八个点
 
 1. **为什么是 M/M/c**
    - 两个 M 分别指泊松到达（到达间隔指数）和指数服务时间；c 指同质并联窗口；这是能推出 Erlang C 闭式解的经典模型。
@@ -87,7 +89,14 @@ GitHub 仓库：<https://github.com/ting-git055/window-queue-simulator>
 7. **工程边界**
    - 只支持 M/M/c：指数服务、同质窗口、单一 FCFS 队列、无限容量、无放弃/无优先级；不是通用排队求解器。
    - 没有做人力成本货币化、没有做排队系统部署、没有测运行时间加速比。
-   - 项目形态是本地 Streamlit 交互实验台 + 可复现命令行实验 + GitHub 仓库。
+   - 项目形态是本地 Streamlit 交互实验台 + FastAPI 本地服务 + 可复现命令行实验 + GitHub 仓库。
+8. **为什么外层加 FastAPI，而不是复制一份算法**
+   - API 只负责接收参数、Pydantic 校验、调用 `queue_lab` 和返回 JSON；SimPy / NumPy 计算仍然只有一套实现，
+     避免前端接口和实验脚本各自维护一份仿真逻辑后发生漂移。
+   - `/simulate` 使用普通 `def`，由 FastAPI 放入线程池，避免阻塞事件循环；窗口数去重、预热小于时长、
+     预计记录数上限在接口层校验。
+   - Streamlit 未设置 `QUEUE_API_URL` 时走本地计算，设置后通过 `httpx` 调用后端；23 个 API 测试
+     覆盖 `/health`、响应契约、参考值、可复现性和参数校验，GitHub Actions 自动执行。
 
 ## 表达红线（务必核对）
 
@@ -101,7 +110,7 @@ GitHub 仓库：<https://github.com/ting-git055/window-queue-simulator>
   不要写“优化了学校食堂”“节省了多少人力”或“服务承诺”。
 - **“独立完成”必须符合事实**：本项目文件当前使用“个人项目”，没有使用“独立完成”。如果代码和文档有他人的实际参与，
   或使用了生成工具，请保留“个人项目”并写清自己真正负责和能解释的部分，不要用“独立完成”替代真实分工。
-- **不写未发生的数字/形态**：没有用户量、上线地址、节省金额、实时数据或性能加速比；仓库当前是公开源码和本地 Streamlit 应用。
+- **不写未发生的数字/形态**：没有用户量、上线地址、节省金额、实时数据或性能加速比；仓库当前是公开源码、本地 Streamlit 应用和可本地启动的 FastAPI 服务。
 
 ## 证据索引
 
@@ -111,7 +120,8 @@ GitHub 仓库：<https://github.com/ting-git055/window-queue-simulator>
 | 预热 30/60/120/240 分钟的 2000 次重复对照 | [`results/warmup_sensitivity.csv`](../results/warmup_sensitivity.csv) |
 | 默认场景和预热实验设置、CI 方法 | [`results/experiment_metadata.json`](../results/experiment_metadata.json) |
 | Erlang C、预热敏感性、稀有事件和局限性 | [`docs/experiment_report.md`](experiment_report.md) |
-| 61 项测试通过 | `python -m pytest -q`；测试在 [`tests/`](../tests/) |
+| 84 项测试通过 | `python -m pytest -q`；测试在 [`tests/`](../tests/)，含 [`tests/test_api.py`](../tests/test_api.py) |
+| FastAPI 接口与文档 | [`api.py`](../api.py)、[`tests/test_api.py`](../tests/test_api.py)、[`docs/images/api-docs.png`](images/api-docs.png) |
 | 实验可复现 | `python scripts/run_experiments.py --check`；CI 配置见 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
 | 运行截图与 10 秒 GIF | [`docs/images/`](images/)、[`docs/demo.gif`](demo.gif)；由 [`scripts/capture_assets.py`](../scripts/capture_assets.py) 生成 |
 | 项目形态与运行命令 | [`README.md`](../README.md) |

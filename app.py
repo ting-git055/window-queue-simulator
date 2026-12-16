@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import html
 import math
+import os
 from pathlib import Path
 
+import httpx
 import pandas as pd
 import streamlit as st
 
@@ -37,6 +39,7 @@ from queue_lab.plotting import (
 )
 
 ROOT = Path(__file__).resolve().parent
+API_BASE_URL = os.getenv("QUEUE_API_URL", "").rstrip("/")
 PLOT_CONFIG = {
     "displaylogo": False,
     "responsive": True,
@@ -180,7 +183,38 @@ def _cached_window_summary(
     replications: int,
     base_seed: int,
     window_counts: tuple[int, ...],
-) -> pd.DataFrame:
+    target_probability: float,
+) -> tuple[pd.DataFrame, int | None]:
+    if API_BASE_URL:
+        payload = {
+            "arrival_rate": arrival_rate,
+            "mean_service_time": mean_service_time,
+            "duration": duration,
+            "warmup": warmup,
+            "threshold": threshold,
+            "replications": replications,
+            "base_seed": base_seed,
+            "window_counts": list(window_counts),
+            "target_probability": target_probability,
+        }
+        try:
+            response = httpx.post(
+                f"{API_BASE_URL}/simulate",
+                json=payload,
+                timeout=180.0,
+            )
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise RuntimeError(
+                f"仿真接口返回 {exc.response.status_code}: {exc.response.text}"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"无法连接仿真接口：{exc}") from exc
+
+        data = response.json()
+        return pd.DataFrame(data["results"]), data["recommended_windows"]
+
+    # 未设置 QUEUE_API_URL 时保持原样，确保原有 AppTest 可独立运行。
     config = SimulationConfig(
         arrival_rate=arrival_rate,
         mean_service_time=mean_service_time,
@@ -190,7 +224,8 @@ def _cached_window_summary(
         replications=replications,
         base_seed=base_seed,
     )
-    return run_window_study(config, window_counts).summary
+    study = run_window_study(config, window_counts)
+    return add_target_columns(study.summary, target_probability)
 
 
 @st.cache_data(show_spinner=False)
@@ -900,7 +935,7 @@ def main() -> None:
         st.stop()
 
     try:
-        summary = _cached_window_summary(
+        marked, recommended = _cached_window_summary(
             config.arrival_rate,
             config.mean_service_time,
             config.duration,
@@ -909,12 +944,11 @@ def main() -> None:
             config.replications,
             config.base_seed,
             DEFAULT_WINDOW_COUNTS,
+            target_probability,
         )
     except Exception as exc:  # noqa: BLE001 - keep the page user-readable
         st.error(f"仿真无法完成：{exc}")
         st.stop()
-
-    marked, recommended = add_target_columns(summary, target_probability)
     current = marked[marked["windows"] == current_windows]
     if current.empty:
         st.error("当前窗口数不在比较范围内，请重新选择。")
