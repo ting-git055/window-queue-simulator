@@ -11,6 +11,15 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
+
+
+@pytest.fixture(autouse=True)
+def _use_local_simulation_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep AppTest runs independent of a developer's QUEUE_API_URL setting."""
+
+    monkeypatch.delenv("QUEUE_API_URL", raising=False)
+
+
 TABLE_COLUMNS = [
     "窗口数 c",
     "平均等待 [95% CI] (分钟)",

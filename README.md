@@ -5,7 +5,7 @@
 [GitHub 仓库](https://github.com/ting-git055/window-queue-simulator) ·
 [![CI](https://github.com/ting-git055/window-queue-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/ting-git055/window-queue-simulator/actions/workflows/ci.yml)
 
-`Python 3.11` · `SimPy 4.1.2` · `NumPy 2.4.6` · `pandas 2.3.3` · `Plotly 7.1.0` · `Streamlit 1.68.0` · `61 项测试通过`
+`Python 3.11` · `SimPy 4.1.2` · `NumPy 2.4.6` · `pandas 2.3.3` · `Plotly 7.1.0` · `FastAPI 0.168.1` · `Streamlit 1.68.0` · `84 项测试通过`
 
 ![窗口排队模拟器界面](docs/images/app-overview.png)
 
@@ -28,11 +28,13 @@ SimPy 驱动“到达 → 排队 → 接受服务 → 离开”的离散事件�
   以及基于独立重复的 cluster bootstrap 95% 置信区间；超时事件为 0 时给出 Wilson 上界。
 - **配置对比与建议**：比较 1–8 个窗口，画出平均等待、理论值、超时概率、目标准线和排队过程时间线；
   在“系统稳定且超时概率不超过目标”的条件下推荐最小窗口数。
+- **REST API 与前后端解耦**：FastAPI 提供 `GET /health` 和 `POST /simulate`，用 Pydantic 校验参数；
+  计算仍由 `queue_lab` 完成，接口返回 JSON；Streamlit 默认本地计算，也可通过 `QUEUE_API_URL` 调用后端。
 - **有限时域预热控制**：默认从空系统开始，预热 `120` 分钟后再统计 `240` 分钟。默认值约覆盖
   `c=3` 的两个典型松弛时间；仓库还提供 2000 次重复的预热敏感性实验。
 - **理论对照**：实现 Erlang C、稳态平均等待 `Wq` 和超时概率 `P(Wq > t)`，与有限时域仿真结果并排展示。
-- **可复现工程**：固定依赖版本、CLI 实验脚本（支持 `--check` 校验）、61 项 pytest / Streamlit AppTest、
-  GitHub Actions 工作流、真实运行截图和 10 秒演示 GIF。
+- **可复现工程**：固定依赖版本、CLI 实验脚本（支持 `--check` 校验）、84 项 pytest / FastAPI TestClient /
+  Streamlit AppTest、GitHub Actions 工作流、真实运行截图和 10 秒演示 GIF。
 
 ## 演示
 
@@ -221,6 +223,54 @@ python -m streamlit run app.py
 浏览器打开 <http://localhost:8501>。默认参数需要模拟 8 个窗口数 × 200 次重复，
 首次计算会花费几秒，之后结果会由 Streamlit 缓存；更快的实验可以在侧边栏减少重复次数。
 
+### 可选：启动 FastAPI 服务（REST API 模式）
+
+Streamlit 默认直接调用 `queue_lab` 计算，不需要额外启动服务。若要让前端通过 HTTP 调用后端，
+打开两个终端：
+
+```bash
+# 终端 1：启动 API（另开浏览器访问 http://127.0.0.1:8000/docs 查看 Swagger）
+python -m uvicorn api:app --host 127.0.0.1 --port 8000 --reload
+```
+
+```powershell
+# 终端 2：PowerShell 设置后端地址，再启动 Streamlit
+$env:QUEUE_API_URL = "http://127.0.0.1:8000"
+python -m streamlit run app.py --server.port 8502
+```
+
+macOS / Linux 可用：
+
+```bash
+QUEUE_API_URL=http://127.0.0.1:8000 python -m streamlit run app.py --server.port 8502
+```
+
+接口说明：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/health` | 返回服务状态、服务名和当前版本 |
+| `POST` | `/simulate` | 接收仿真参数，运行 `queue_lab`，返回配置、推荐窗口数和所有汇总行 |
+
+`POST /simulate` 使用 Pydantic 校验到达率、服务时间、时长、预热、阈值、重复次数、随机种子、
+窗口数列表和目标概率；`window_counts` 不允许重复，预热必须小于时长，预计顾客记录数受
+`MAX_EXPECTED_ARRIVALS` 保护。未设置 `QUEUE_API_URL` 时，Streamlit 继续本地直接运行，原有
+`AppTest` 不需要启动服务。
+
+示例请求：
+
+```powershell
+Invoke-RestMethod `
+  -Method Post `
+  -Uri 'http://127.0.0.1:8000/simulate' `
+  -ContentType 'application/json' `
+  -Body '{"replications":20,"window_counts":[3,4]}'
+```
+
+API 文档（由 FastAPI 自动生成）：
+
+![FastAPI Swagger 文档](docs/images/api-docs.png)
+
 ### 运行测试
 
 ```bash
@@ -228,7 +278,7 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-当前本地结果：**61 passed**。
+当前本地结果：**84 passed**（含 23 个 API 用例）。
 
 ### 复现实验
 
@@ -260,6 +310,7 @@ python scripts/capture_assets.py --url http://127.0.0.1:8501
 ```text
 window-queue-simulator/
 ├── app.py                          # Streamlit 页面
+├── api.py                          # FastAPI REST 服务（/health、/simulate）
 ├── assets/style.css                # 页面样式
 ├── queue_lab/
 │   ├── model.py                    # 配置、指标和验证
@@ -271,13 +322,13 @@ window-queue-simulator/
 ├── scripts/
 │   ├── run_experiments.py          # 生成 / 校验可复现实验数据
 │   └── capture_assets.py           # 截屏与 10 秒 GIF
-├── tests/                          # 61 项测试
+├── tests/                          # 84 项测试（含 23 个 API 用例）
 ├── results/                        # 汇总、逐次重复、预热敏感性、参考时间线和元数据
 ├── docs/
 │   ├── demo.gif                    # 10 秒演示动图
 │   ├── experiment_report.md        # 完整实验报告
 │   ├── resume_bullets.md           # 简历描述、术语与面试要点
-│   └── images/                     # 真实运行截图
+│   └── images/                     # 真实运行截图（含 FastAPI Swagger 文档）
 ├── requirements.txt                # 运行时依赖（固定版本）
 ├── requirements-dev.txt            # 测试与截图工具
 ├── .streamlit/config.toml          # 主题和本地配置
@@ -288,7 +339,7 @@ window-queue-simulator/
 ## 工程与验证
 
 - **分层实现**：数值随机输入和 SimPy 队列仿真相分离，Erlang C 理论、重复汇总、bootstrap CI、推荐规则
-  和绘图分别在 `queue_lab/` 的模块中；Streamlit 页面逻辑在 `app.py`。理论、仿真和页面可以独立测试。
+  和绘图分别在 `queue_lab/` 的模块中；FastAPI 服务在 `api.py`，Streamlit 页面逻辑在 `app.py`。理论、仿真、API 和页面可以独立测试。
 - **理论测试**：M/M/1 的闭式结果、M/M/4 的手算结果、`rho=1` 的稳定性边界、`P(W>0)=Erlang C`、
   超时概率随阈值单调下降、非法输入。
 - **仿真测试**：确定性顾客流下的单窗口排队和双窗口并行；预热期对等待统计与利用率的影响；
@@ -300,16 +351,19 @@ window-queue-simulator/
 - **界面测试**：Streamlit `AppTest` 覆盖默认推荐（4 个窗口）、目标概率变化使推荐变为 3、
   当前窗口数变化、当前窗口不稳定时的警告、自定义到达率触发重算、恢复默认、非法预热区间、
   超大预计顾客数拦截、CSV 列结构。
+- **API 测试**：FastAPI `TestClient` 覆盖 `/health`、`/simulate` 响应契约、Erlang C 参考值、
+  同种子可复现性、目标推荐标记、标量非法值、窗口数非法值、预热区间、记录数保护、未知字段和 OpenAPI；
+  共 23 个用例。
 - **可复现性**：`scripts/run_experiments.py --check` 已在本地通过；GitHub Actions 工作流
   在每次 push / PR 时运行 `pytest` 和 `--check`。
 - **依赖固定**：`requirements.txt` 固定 `numpy==2.4.6`、`pandas==2.3.3`、`plotly==7.1.0`、
-  `simpy==4.1.2`、`streamlit==1.68.0`。
+  `simpy==4.1.2`、`fastapi==0.168.1`、`uvicorn==0.57.0`、`httpx==0.29.0`、`streamlit==1.68.0`。
 
 本地实测结果（Windows、Python 3.11.8、上述依赖）：
 
 ```text
 python -m pytest -q
-61 passed
+84 passed
 
 python scripts/run_experiments.py --check
 OK：已有结果与重新计算结果一致
@@ -331,7 +385,7 @@ OK：已有结果与重新计算结果一致
 - **建议不是成本最优解**：推荐规则只看“稳定 + 超时概率达标”，没有把工资、场地、等待体验折算成金额；
   利用率只是成本代理。目标概率和阈值改变时建议会变；结论只在这组 M/M/c 假设、目标概率和仿真参数下成立。
 - **不用于真实运营承诺**：真实服务时间往往不是指数分布，窗口可能不同质，顾客可能放弃或换队；
-  此时结果只能作为近似。项目不调用在线模型或外部 API，也没有部署为线上服务。
+  此时结果只能作为近似。项目不调用外部在线模型或外部服务；FastAPI 服务只在本地运行，未部署为线上公开服务。
 
 ## 简历与面试
 

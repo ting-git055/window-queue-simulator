@@ -34,7 +34,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
 
-      - name: Run tests (theory, simulation, analysis, Streamlit AppTest)
+      - name: Run tests (theory, simulation, analysis, API, Streamlit AppTest)
         run: python -m pytest -q
 
       - name: Recompute experiments and compare with committed results
